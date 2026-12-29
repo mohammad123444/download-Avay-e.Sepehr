@@ -6,9 +6,12 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+concurrency:
+  group: metar
 jobs:
   metar:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Fetch and publish
         env:
@@ -16,21 +19,48 @@ jobs:
         run: |
           mkdir out && cd out
           cat > get.py <<'PY'
-          import json, time, urllib.request
+          import json, os, time, urllib.request
           keep = 'icaoId obsTime temp dewp clouds cover wxString rawOb wspd wgst wdir altim elev lat lon'.split()
           base = 'https://aviationweather.gov/api/data/metar?format=json&hours=3&'
-          # ایران تکه‌تکه گرفته می‌شود تا هیچ ایستگاهی جا نماند
+          # ایران و آلمان تکه‌تکه گرفته می‌شوند تا هیچ ایستگاهی جا نماند
           queries = ['bbox=%d,%d,%d,%d' % (a, o, a + 4, o + 4) for a in range(24, 40, 4) for o in range(44, 64, 4)]
-          queries += ['bbox=47,5,55.5,15.5', 'ids=OISY']
+          queries += ['bbox=47,5,51,10', 'bbox=47,10,51,15.5', 'bbox=51,5,55.5,10', 'bbox=51,10,55.5,15.5', 'ids=OISY']
+
+          def get(url):
+              q = urllib.request.Request(url, headers={'User-Agent': 'AvayeSepehr-Web'})
+              return json.loads(urllib.request.urlopen(q, timeout=30).read() or b'[]')
+
           out = {}
+          def add(rows):
+              for r in rows:
+                  if r.get('obsTime', 0) >= time.time() - 3 * 3600:
+                      out[(r.get('icaoId'), r['obsTime'])] = {k: r[k] for k in keep if k in r}
+
+          fresh, failed = 0, []
           for x in queries:
-              q = urllib.request.Request(base + x, headers={'User-Agent': 'AvayeSepehr-Web'})
-              body = urllib.request.urlopen(q, timeout=60).read()
-              for r in json.loads(body or b'[]'):
-                  out[(r.get('icaoId'), r.get('obsTime'))] = {k: r[k] for k in keep if k in r}
+              for attempt in range(3):
+                  try:
+                      rows = get(base + x)
+                      add(rows)
+                      fresh += len(rows)
+                      break
+                  except Exception as e:
+                      error = e
+                      time.sleep(5)
+              else:
+                  failed.append(x)
+                  print('خطا:', x, error)
               time.sleep(1)
-          assert out
-          print('OISY:', sorted(t for i, t in out if i == 'OISY'))
+          # اگر هیچ گزارش تازه‌ای نرسید، فایل قبلی دست نمی‌خورد و اجرا قرمز می‌شود
+          assert fresh, 'no data from aviationweather.gov'
+          # گزارش‌های سه ساعت اخیرِ فایل قبلی می‌مانند تا جای درخواست‌های ناموفق خالی نشود
+          if failed:
+              try:
+                  add(get('https://raw.githubusercontent.com/%s/metar-data/metar.json' % os.environ['GITHUB_REPOSITORY']))
+              except Exception as e:
+                  print('فایل قبلی خوانده نشد:', e)
+          newest = max(t for i, t in out)
+          print('تعداد:', len(out), '| ناموفق:', len(failed), '| تازه‌ترین گزارش:', int((time.time() - newest) / 60), 'دقیقه پیش')
           json.dump(list(out.values()), open('metar.json', 'w'), separators=(',', ':'))
           PY
           python3 get.py && rm get.py
