@@ -1,8 +1,8 @@
-# گزارش فرودگاه‌های ایران و آلمان را هر نیم ساعت در شاخهٔ metar-data می‌گذارد
+# گزارش فرودگاه‌های ایران و آلمان را در شاخهٔ metar-data می‌گذارد
 name: METAR
 on:
   schedule:
-    - cron: '7,37 * * * *'
+    - cron: '3,18,33,48 * * * *'
   workflow_dispatch:
 permissions:
   contents: write
@@ -16,15 +16,22 @@ jobs:
         run: |
           mkdir out && cd out
           cat > get.py <<'PY'
-          import json, urllib.request
+          import json, time, urllib.request
           keep = 'icaoId obsTime temp dewp clouds cover wxString rawOb wspd wgst wdir altim elev lat lon'.split()
-          out = []
-          for box in ('24,44,40,64', '47,5,55.5,15.5'):
-              q = urllib.request.Request('https://aviationweather.gov/api/data/metar?format=json&hours=3&bbox=' + box, headers={'User-Agent': 'AvayeSepehr-Web'})
-              for r in json.load(urllib.request.urlopen(q, timeout=60)):
-                  out.append({k: r[k] for k in keep if k in r})
+          base = 'https://aviationweather.gov/api/data/metar?format=json&hours=3&'
+          # ایران تکه‌تکه گرفته می‌شود تا هیچ ایستگاهی جا نماند
+          queries = ['bbox=%d,%d,%d,%d' % (a, o, a + 4, o + 4) for a in range(24, 40, 4) for o in range(44, 64, 4)]
+          queries += ['bbox=47,5,55.5,15.5', 'ids=OISY']
+          out = {}
+          for x in queries:
+              q = urllib.request.Request(base + x, headers={'User-Agent': 'AvayeSepehr-Web'})
+              body = urllib.request.urlopen(q, timeout=60).read()
+              for r in json.loads(body or b'[]'):
+                  out[(r.get('icaoId'), r.get('obsTime'))] = {k: r[k] for k in keep if k in r}
+              time.sleep(1)
           assert out
-          json.dump(out, open('metar.json', 'w'), separators=(',', ':'))
+          print('OISY:', sorted(t for i, t in out if i == 'OISY'))
+          json.dump(list(out.values()), open('metar.json', 'w'), separators=(',', ':'))
           PY
           python3 get.py && rm get.py
           git init -q -b metar-data
